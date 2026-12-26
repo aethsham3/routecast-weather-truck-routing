@@ -38,7 +38,7 @@ export default function App() {
   const [heatMode, setHeatMode] = useState<Layer>("combined");
   const [view, setView] = useState<View>("eta");
   const [drawer, setDrawer] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(true);
+  const [sheetOpen, setSheetOpen] = useState(() => window.innerWidth > 900);
 
   useEffect(() => {
     if (!playing) return;

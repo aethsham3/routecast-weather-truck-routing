@@ -314,7 +314,7 @@ input:focus-visible {
     border-right: 0;
     border-top: 1px solid #cbd5e1;
     border-radius: 16px 16px 0 0;
-    max-height: 72dvh;
+    max-height: 58dvh;
     box-shadow: 0 -4px 20px rgba(11, 31, 58, 0.25);
   }
   .panel:not(.sheetOpen) .panelBody {
@@ -336,5 +336,8 @@ input:focus-visible {
   }
   .legend {
     max-width: calc(100% - 24px);
+    top: 54px;
+    left: 12px;
+    right: 12px;
   }
 }
