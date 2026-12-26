@@ -2,7 +2,7 @@ import math, os, time, requests
 from datetime import datetime, timedelta, timezone
 from django.conf import settings
 from .risk import classify, summarize, rank, SCORE, layer_scores
-UA={"User-Agent":"ROUTECAST-SpotterAssessment/1.0"}
+UA={"User-Agent":"ROUTECAST-SpotterAssessment/1.0 (github.com/aethsham3/routecast-weather-truck-routing)"}
 ORS_URL="https://api.heigit.org/openrouteservice/v2/directions/driving-hgv/geojson"
 class RoutingUnavailable(Exception): pass
 MI=1609.344
@@ -142,6 +142,10 @@ def sample(route,spacing):
  cum=[c*scale for c in cum]
  targets=[]; x=0.0
  while x<total: targets.append(x); x+=spacing
+ # Honour the chosen spacing: if the destination would sit only a few miles
+ # past the last regular checkpoint (e.g. 925 then 926 at 25 mi spacing),
+ # drop that regular checkpoint so spacing stays ~spacing, destination kept.
+ if len(targets)>1 and total-targets[-1]<spacing*0.5: targets.pop()
  if targets[-1]!=total: targets.append(total)
  pts=[]; j=0
  for t in targets:
@@ -153,46 +157,93 @@ def sample(route,spacing):
   nxt=pts[i+1]["distance_mi"] if i+1<len(pts) else total
   p["segment_mi"]=round(max(0,nxt-p["distance_mi"]),1)
  return pts
+def _met_series(lat,lon):
+ # Free fallback provider: MET Norway Locationforecast 2.0 (no key).
+ # Used only when Open-Meteo rate-limits (429 persists on shared hosting IPs).
+ # Converted to the same hourly series shape: wind mph, rain/snow in/hr.
+ # MET precipitation_amount is liquid mm in the next hour; symbol decides
+ # rain vs snow. Snow depth uses the standard 10:1 liquid:depth ratio;
+ # sleet is split half rain / half snow. Documented approximation.
+ # MET fallback fetches on a coarser 0.25-degree grid (~17 mi) to keep the
+ # per-plan request count fair-use friendly; checkpoints share the cell.
+ lat,lon=round(lat*4)/4,round(lon*4)/4
+ key=("met",lat,lon); now=time.time()
+ hit=_cache.get(key)
+ if hit and hit[0]>now: return hit[1]
+ r=requests.get("https://api.met.no/weatherapi/locationforecast/2.0/compact",
+  params={"lat":round(lat,3),"lon":round(lon,3)},headers=UA,timeout=12)
+ if r.status_code!=200: raise RuntimeError(f"MET {r.status_code}")
+ times=[]; wind=[]; rain=[]; snow=[]
+ for e in r.json()["properties"]["timeseries"]:
+  d=e["data"]; det=(d.get("instant") or {}).get("details") or {}
+  if det.get("wind_speed") is None: continue
+  block=d.get("next_1_hours") or d.get("next_6_hours") or {}
+  amt=((block.get("details") or {}).get("precipitation_amount"))
+  if amt is None: continue
+  per_hr=amt/(1 if d.get("next_1_hours") else 6)  # liquid mm/hr
+  sym=((block.get("summary") or {}).get("symbol_code") or "").lower()
+  if "snow" in sym: rn,sn=0.0,per_hr/25.4*10
+  elif "sleet" in sym: rn,sn=per_hr/25.4/2,per_hr/25.4*10/2
+  else: rn,sn=per_hr/25.4,0.0
+  times.append(e["time"][:13]+":00"); wind.append(round(det["wind_speed"]*2.23694,2))
+  rain.append(round(rn,4)); snow.append(round(sn,4))
+ val={"hourly":{"time":times,"wind_speed_10m":wind,
+  "wind_gusts_10m":[None]*len(times),"rain":rain,"snowfall":snow},"_provider":"MET Norway"}
+ _cache[key]=(now+3600,val); return val
 def weather(points,start=None,end=None):
- # Open-Meteo multi-coordinate batching with:
- #  - one request per up-to-100 locations (was 50) and only the date range
- #    actually needed (was a full 7-day forecast for every checkpoint),
- #    which is what triggered free-tier 429s on long routes;
- #  - an in-process TTL cache so overlapping/repeat checkpoints cost nothing;
- #  - retry with backoff on 429/5xx;
- #  - graceful degradation: a chunk that still fails yields Unknown weather
- #    for those checkpoints instead of failing the whole plan.
+ # Weather with three defences against Open-Meteo free-tier 429s, which
+ # persist on shared hosting IPs (Render) even for modest requests:
+ #  1. Reduce: checkpoints deduped to a 0.1-degree weather grid (~7 mi;
+ #     forecast models are coarser than that), 25 locations/request (was
+ #     100), exact start_hour/end_hour window (was 3 calendar days),
+ #     1-hour in-process cache.
+ #  2. One short retry on 429, then stop hammering Open-Meteo.
+ #  3. Fallback: failed grid points are fetched from MET Norway (free,
+ #     no key) concurrently; only if that also fails is weather Unknown
+ #     (never Low).
  start=start or datetime.now(timezone.utc)
  end=end or (start+timedelta(hours=49))
- sd=start.astimezone(timezone.utc).date().isoformat()
- ed=end.astimezone(timezone.utc).date().isoformat()
- keys=[(round(p["lat"],3),round(p["lon"],3),sd,ed) for p in points]
- out=[None]*len(points); todo={}
- now=time.time()
+ sh=start.astimezone(timezone.utc).replace(minute=0,second=0,microsecond=0)
+ eh=end.astimezone(timezone.utc).replace(minute=0,second=0,microsecond=0)+timedelta(hours=1)
+ keys=[(round(p["lat"],1),round(p["lon"],1),sh.isoformat(),eh.isoformat()) for p in points]
+ out=[None]*len(points); todo={}; now=time.time()
  for i,k in enumerate(keys):
   hit=_cache.get(("wx",)+k)
   if hit and hit[0]>now: out[i]=hit[1]
   else: todo.setdefault(k,[]).append(i)
- uniq=list(todo)
- for j in range(0,len(uniq),100):
-  chunk=uniq[j:j+100]
+ uniq=list(todo); failed=[]
+ for j in range(0,len(uniq),25):
+  chunk=uniq[j:j+25]
   params={"latitude":",".join(str(k[0]) for k in chunk),
    "longitude":",".join(str(k[1]) for k in chunk),
    "hourly":"wind_speed_10m,wind_gusts_10m,rain,snowfall",
    "wind_speed_unit":"mph","precipitation_unit":"inch","timezone":"UTC",
-   "start_date":sd,"end_date":ed}
+   "start_hour":sh.strftime("%Y-%m-%dT%H:%M"),"end_hour":eh.strftime("%Y-%m-%dT%H:%M")}
   series=None
   try:
-   r=_get_retry("https://api.open-meteo.com/v1/forecast",params,timeout=30)
+   r=_get_retry("https://api.open-meteo.com/v1/forecast",params,timeout=20,attempts=2)
    if r is not None and r.status_code==200:
     data=r.json(); series=data if isinstance(data,list) else [data]
     if len(series)!=len(chunk): series=None
+    else:
+     for v in series: v["_provider"]="Open-Meteo"
   except Exception:
    series=None
-  for n,k in enumerate(chunk):
-   val=series[n] if series else {"hourly":{"time":[]},"_unavailable":True}
-   if series: _cache[("wx",)+k]=(now+1800,val)
-   for i in todo[k]: out[i]=val
+  if series:
+   for n,k in enumerate(chunk):
+    _cache[("wx",)+k]=(now+3600,series[n])
+    for i in todo[k]: out[i]=series[n]
+  else:
+   failed.extend(chunk)
+ if failed:
+  from concurrent.futures import ThreadPoolExecutor
+  def fetch(k):
+   try: return k,_met_series(k[0],k[1])
+   except Exception: return k,{"hourly":{"time":[]},"_unavailable":True}
+  with ThreadPoolExecutor(max_workers=8) as ex:
+   for k,val in ex.map(fetch,failed):
+    if not val.get("_unavailable"): _cache[("wx",)+k]=(now+3600,val)
+    for i in todo[k]: out[i]=val
  return out
 def at_hour(series,when):
  times=(series.get("hourly") or {}).get("time") or []
@@ -226,8 +277,11 @@ def plan_trip(origin,dest,departure,load_lb,spacing):
   pts=sample(route,spacing); per.append(pts); all_pts.extend(pts)
  wx_end=departure+timedelta(hours=max(49,max(r["duration_min"] for r in routes)/60+1))
  series=weather(all_pts,start=departure,end=wx_end)
+ wx_providers=sorted({s.get("_provider") for s in series if s.get("_provider")})
+ if any(s.get("_provider")=="MET Norway" for s in series):
+  warnings.append("Open-Meteo rate-limited this request, so weather was fetched from the MET Norway fallback provider (free). Snow depth there is estimated from liquid precipitation at a 10:1 ratio.")
  if any(s.get("_unavailable") for s in series):
-  warnings.append("Weather provider rate limit: some checkpoints show Unknown weather (never treated as Low). Routes are still shown; try again in a few minutes for full weather.")
+  warnings.append("Some checkpoints show Unknown weather (never treated as Low) because both weather providers were unavailable for them. Unknown is not No Travel — it means no data, so those routes cannot be certified safe.")
  idx=0; result=[]
  for ri,route in enumerate(routes):
   pts=per[ri]; cps=[]
@@ -264,14 +318,32 @@ def plan_trip(origin,dest,departure,load_lb,spacing):
    "duration_min":round(route["duration_min"]),"arrival":(departure+timedelta(minutes=route["duration_min"])).isoformat(),
    "geometry":geom[::step],"checkpoints":cps,"summary":summary,"hourly_risk":layers["combined"],"hourly_layers":layers,"hourly_values":values,"provider":route["provider"],"strategy":route.get("strategy","")})
  ranked=rank(result); best=ranked[0]
- if not any(r["summary"]["eligible"] for r in result):
-  warnings.append("No safe route available: all routes have No Travel segments — consider delaying departure.")
- explanation=(f"Route {best['label']} recommended: {best['summary']['no_travel_mi']} No Travel mi, "
-  f"{best['summary']['severe_mi']} Severe mi, {best['summary']['high_mi']} High mi, avg risk {best['summary']['avg_risk']}, "
-  f"{best['duration_min']} min. Ranking: No-Travel eligibility, then fewest Severe miles, fewest High miles, lowest average risk, shortest time.")
+ # Unknown weather is NOT No Travel: distinguish why no route is eligible.
+ if best["summary"]["eligible"]:
+  rec_status="recommended"
+ elif all(r["summary"]["no_travel_mi"]>0 for r in result):
+  rec_status="none_no_travel"
+  warnings.append("No safe route available: every route has No Travel segments — consider delaying departure.")
+ else:
+  rec_status="provisional_unknown"
+  unk=round(sum(r["summary"]["unknown_mi"] for r in result),1)
+  warnings.append(f"No route can be certified safe yet: {unk} mi of checkpoint weather is Unknown (missing data, not No Travel). Route {best['label']} below is only the least-risk provisional option on known weather — re-plan in a few minutes for a certified recommendation.")
+ bs=best["summary"]
+ if rec_status=="recommended":
+  explanation=(f"Route {best['label']} recommended: {bs['no_travel_mi']} No Travel mi, "
+   f"{bs['severe_mi']} Severe mi, {bs['high_mi']} High mi, avg risk {bs['avg_risk']}, "
+   f"{best['duration_min']} min. Ranking: No-Travel eligibility, then fewest Severe miles, fewest High miles, lowest average risk, shortest time.")
+ elif rec_status=="none_no_travel":
+  explanation=(f"No safe route: every route has No Travel segments. Route {best['label']} is shown first only as the least-bad comparison "
+   f"({bs['no_travel_mi']} No Travel mi, {bs['severe_mi']} Severe mi, {best['duration_min']} min) — do not treat it as safe; consider delaying departure.")
+ else:
+  explanation=(f"Route {best['label']} is the least-risk provisional option on known weather only "
+   f"({bs['no_travel_mi']} No Travel mi, {bs['severe_mi']} Severe mi, {bs['high_mi']} High mi, {bs['unknown_mi']} Unknown mi, "
+   f"{best['duration_min']} min). It is NOT a certified safe recommendation until the Unknown weather is resolved.")
  return {"routes":result,"recommended_route_id":best["id"],"explanation":explanation,
   "meta":{"warnings":warnings,"route_count":len(result),"route_count_requested":3,
+   "recommendation_status":rec_status,"checkpoint_spacing_mi":spacing,
    "pairwise_overlap":overlaps,
    "heatmap_layers":{"combined":"Highest of load-adjusted wind, rain and snow risk","wind":"Load-adjusted wind risk (mph)","rain":"Rain risk (in/hr)","snow":"Snow risk (in/hr)","unknown_score":0},
    "forecast_frames":"hourly_layers/hourly_values[checkpoint][0..48] precomputed from departure; checkpoint weather uses each checkpoint ETA",
-   "providers":{"geocoding":"Photon / OpenStreetMap","routing":result[0]["provider"],"weather":"Open-Meteo","map":"OpenStreetMap"}}}
+   "providers":{"geocoding":"Photon / OpenStreetMap","routing":result[0]["provider"],"weather":" + ".join(wx_providers) or "unavailable","map":"OpenStreetMap"}}}

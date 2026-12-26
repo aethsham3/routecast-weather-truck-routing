@@ -57,6 +57,7 @@ export default function App(){
  const [routes,setRoutes]=useState<Route[]>([]); const [sel,setSel]=useState(0); const [rec,setRec]=useState<number|null>(null);
  const [expl,setExpl]=useState(""); const [warn,setWarn]=useState<string[]>([]); const [err,setErr]=useState("");
  const [routeCount,setRouteCount]=useState<number|null>(null);
+ const [recStatus,setRecStatus]=useState<string>("recommended"); const planToken=useRef(0);
  const [loading,setLoading]=useState(false); const [hour,setHour]=useState(0); const [playing,setPlaying]=useState(false);
  const [heat,setHeat]=useState(true); const [showCp,setShowCp]=useState(true);
  const [heatMode,setHeatMode]=useState<Layer>("combined");
@@ -64,16 +65,30 @@ export default function App(){
  useEffect(()=>{ if(!playing)return; const t=setInterval(()=>setHour(h=>{if(h>=48){setPlaying(false);return 48;}return h+1;}),500); return ()=>clearInterval(t); },[playing]);
  async function plan(){
   if(!origin||!dest){setErr("Select origin and destination from suggestions.");return;}
+  const token=++planToken.current;  // stale responses never overwrite newer results
   setLoading(true);setErr("");
-  try{
-   const departure=new Date(dep).toISOString();
-   const r=await fetch(`${API}/api/plan`,{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({origin,destination:dest,departure,load_lb:load,spacing_mi:spacing})});
-   const d=await r.json(); if(!r.ok) throw new Error(d.error||"Planning failed");
-   setRoutes(d.routes);setRec(d.recommended_route_id);setSel(d.recommended_route_id);
-   setExpl(d.explanation);setWarn(d.meta?.warnings||[]);setRouteCount(d.meta?.route_count??d.routes.length);
-   setView("eta");setHour(0);setPlaying(false);
-  }catch(e:any){setErr(e.message);} finally{setLoading(false);}
+  const body=JSON.stringify({origin,destination:dest,departure:new Date(dep).toISOString(),load_lb:load,spacing_mi:spacing});
+  for(let attempt=0;attempt<2;attempt++){
+   try{
+    const r=await fetch(`${API}/api/plan`,{method:"POST",headers:{"Content-Type":"application/json"},body});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(d.error||"Planning failed right now. Please try again in a moment.");
+    if(token!==planToken.current) return;
+    setRoutes(d.routes);setRec(d.recommended_route_id);setSel(d.recommended_route_id);
+    setExpl(d.explanation);setWarn(d.meta?.warnings||[]);setRouteCount(d.meta?.route_count??d.routes.length);
+    setRecStatus(d.meta?.recommendation_status||"recommended");
+    setView("eta");setHour(0);setPlaying(false);setErr("");
+    break;
+   }catch(e:any){
+    if(token!==planToken.current) return;
+    const network=e instanceof TypeError;  // "Failed to fetch": backend waking / connection dropped
+    if(network&&attempt===0){ await new Promise(res=>setTimeout(res,3000)); if(token!==planToken.current) return; continue; }
+    setErr(network
+     ? "Connection to the planner was interrupted (the free backend may be waking up). Tap Find safest route again."
+     : (routes.length?`Update failed — showing previous results. ${e.message}`:e.message));
+   }
+  }
+  if(token===planToken.current) setLoading(false);
  }
  const selected=routes.find(r=>r.id===sel);
  // Checkpoint weather shown: ETA View = weather at each checkpoint's own ETA;
@@ -96,8 +111,8 @@ export default function App(){
    <p className="eyebrow">FOR TRUCK DRIVERS & DISPATCH</p>
    <h1>Choose the safest route, not just the fastest.</h1>
    <p>Up to 3 routes compared on weather at your actual arrival time at every checkpoint — wind, rain, snow and load weight.</p>
-   <a className="cta" href="#planner">Plan my route →</a> <button className="ghost" onClick={plan}>See demo: Dallas → Chicago</button>
-   <p className="small">Free data: OpenStreetMap • Photon • Open-Meteo • OpenRouteService driving-hgv</p>
+   <a className="cta" href="#planner">Plan my route →</a> <button className="ghost" disabled={loading} onClick={plan}>{loading?"Planning…":"See demo: Dallas → Chicago"}</button>
+   <p className="small">Free data: OpenStreetMap • Photon • Open-Meteo + MET Norway fallback • OpenRouteService driving-hgv</p>
   </div><div className="heroCard"><h3>How it works</h3><ol>
    <li>Enter trip — origin, destination, departure, load</li>
    <li>Weather checked every 10 / 25 / 50 mi at your ETA</li>
@@ -123,14 +138,14 @@ export default function App(){
     {err&&<div className="banner err">⚠ {err}</div>}
     {routeCount!==null&&routeCount<3&&<div className="banner warn" role="status"><strong>{routeCount} of 3 routes available.</strong> The HGV provider returned only {routeCount} distinct genuine truck route{routeCount===1?"":"s"} for this trip. We show exactly what exists — no route was copied or invented to fill the third slot.</div>}
     {warn.map((w,i)=><div key={i} className="banner warn">⚠ {w}</div>)}
-    {expl&&<div className="rec"><strong>★ Recommendation</strong><p>{expl}</p></div>}
+    {expl&&<div className="rec"><strong>{recStatus==="recommended"?"★ Recommendation":recStatus==="none_no_travel"?"⛔ No safe route":"⚠ Provisional — weather incomplete"}</strong><p>{expl}</p></div>}
     {routes.map(r=><article key={r.id} className={`card ${sel===r.id?"sel":""}`} onClick={()=>setSel(r.id)}>
-     <h3><span style={{color:ROUTEC[r.id]}}>●</span> Route {r.label} {rec===r.id&&<span className="badge">★ RECOMMENDED</span>}</h3>
+     <h3><span style={{color:ROUTEC[r.id]}}>●</span> Route {r.label} {rec===r.id&&<span className="badge">{recStatus==="recommended"?"★ RECOMMENDED":recStatus==="none_no_travel"?"⛔ NO SAFE ROUTE":"⚠ LEAST-RISK (PROVISIONAL)"}</span>}</h3>
      <p>{r.distance_mi} mi • {Math.floor(r.duration_min/60)}h {String(r.duration_min%60).padStart(2,"0")}m • Arrive {new Date(r.arrival).toLocaleString()}</p>
      {r.strategy&&<p className="small">HGV route type: {r.strategy}</p>}
-     <p>No Travel {r.summary.no_travel_mi} mi • Severe {r.summary.severe_mi} mi • High {r.summary.high_mi} mi<br/>Avg risk {r.summary.avg_risk} • {r.checkpoints.length} checkpoints</p>
-     <div className="bar">{Object.entries(r.summary.miles_by_risk).map(([k,v]:any)=>v>0&&<span key={k} title={`${RISK[k].t} ${v} mi`} style={{background:RISK[k].c,flex:v}}></span>)}</div>
-     <p className="small">{Object.entries(r.summary.miles_by_risk).map(([k,v]:any)=>`${RISK[k].t} ${v} mi`).join(" • ")}</p>
+     <p>No Travel {r.summary.no_travel_mi} mi • Severe {r.summary.severe_mi} mi • High {r.summary.high_mi} mi • Unknown {r.summary.unknown_mi} mi<br/>Avg risk {r.summary.avg_risk??"—"} • {r.checkpoints.length} checkpoints every {spacing} mi{r.summary.eligibility&&r.summary.eligibility!=="eligible"?` • ${r.summary.eligibility==="unknown_weather"?"weather incomplete":r.summary.eligibility.replaceAll("_"," ")}`:""}</p>
+     <div className="bar">{Object.entries(r.summary.miles_by_risk).map(([k,v]:any)=>v>0&&<span key={k} title={`${RISK[k].t} ${v} mi`} style={{background:RISK[k].c,flex:v}}></span>)}{r.summary.unknown_mi>0&&<span title={`Unknown ${r.summary.unknown_mi} mi`} style={{background:"#64748B",flex:r.summary.unknown_mi}}></span>}</div>
+     <p className="small">{[...Object.entries(r.summary.miles_by_risk).map(([k,v]:any)=>`${RISK[k].t} ${v} mi`),...(r.summary.unknown_mi>0?[`Unknown ${r.summary.unknown_mi} mi`]:[])].join(" • ")}</p>
     </article>)}
     {selected&&<><h3>Checkpoints — Route {selected.label} <span className="small">({view==="eta"?"weather at ETA":"forecast +"+hour+"h"})</span></h3><div className="tableWrap"><table>
      <thead><tr><th>Mi</th><th>ETA</th><th>Weather time</th><th>Risk</th><th>Wind mph</th><th>Rain in/hr</th><th>Snow in/hr</th></tr></thead>

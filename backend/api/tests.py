@@ -242,16 +242,17 @@ class WeatherResilienceTests(SimpleTestCase):
   r.json.return_value=[{"hourly":{"time":["2026-12-28T08:00"],"wind_speed_10m":[10],
    "wind_gusts_10m":[15],"rain":[0.0],"snowfall":[0.0]}} for _ in range(n)]
   return r
- def test_weather_batches_100_and_date_range(self):
+ def test_weather_batches_25_and_exact_hours(self):
   from datetime import datetime,timezone,timedelta
   pts=[{"lat":32+i*0.1,"lon":-96} for i in range(150)]
   with patch("api.services.requests.get",side_effect=lambda *a,**k:self._wx_resp(200,len(k["params"]["latitude"].split(",")))) as get:
    out=services.weather(pts,start=datetime(2026,12,28,8,tzinfo=timezone.utc),
     end=datetime(2026,12,30,9,tzinfo=timezone.utc))
-  self.assertEqual(len(out),150); self.assertEqual(get.call_count,2)  # 100+50, not 50-chunks of 7 days
+  self.assertEqual(len(out),150); self.assertEqual(get.call_count,6)  # 25-location chunks, reduced vs 100
   params=get.call_args_list[0][1]["params"]
-  self.assertEqual(params["start_date"],"2026-12-28"); self.assertEqual(params["end_date"],"2026-12-30")
-  self.assertNotIn("forecast_days",params)
+  self.assertEqual(params["start_hour"],"2026-12-28T08:00"); self.assertEqual(params["end_hour"],"2026-12-30T10:00")
+  self.assertNotIn("forecast_days",params); self.assertNotIn("start_date",params)
+  self.assertLessEqual(len(params["latitude"].split(",")),25)
  def test_weather_cache_reuse(self):
   from datetime import datetime,timezone
   pts=[{"lat":32.0,"lon":-96.0},{"lat":32.0,"lon":-96.0}]
@@ -267,11 +268,37 @@ class WeatherResilienceTests(SimpleTestCase):
   self.assertEqual(get.call_count,2); self.assertFalse(out[0].get("_unavailable"))
  def test_weather_429_graceful_unknown_not_crash(self):
   from datetime import datetime,timezone
+  # Both providers down -> Unknown, never crash, never Low.
   with patch("api.services.requests.get",return_value=self._wx_resp(429)),        patch("api.services.time.sleep"):
    out=services.weather([{"lat":32,"lon":-96}],start=datetime(2026,12,28,tzinfo=timezone.utc),
     end=datetime(2026,12,30,tzinfo=timezone.utc))
   self.assertTrue(out[0]["_unavailable"])
   self.assertIsNone(services.at_hour(out[0],datetime(2026,12,28,8,tzinfo=timezone.utc)))
+ def test_weather_429_falls_back_to_met_norway(self):
+  from datetime import datetime,timezone
+  met=MagicMock(status_code=200,headers={})
+  met.json.return_value={"properties":{"timeseries":[
+   {"time":"2026-12-28T08:00:00Z","data":{"instant":{"details":{"wind_speed":10.0}},
+    "next_1_hours":{"summary":{"symbol_code":"snow"},"details":{"precipitation_amount":2.54}}}}]}}
+  def fake_get(url,**kw):
+   return met if "met.no" in url else self._wx_resp(429)
+  with patch("api.services.requests.get",side_effect=fake_get),        patch("api.services.time.sleep"):
+   out=services.weather([{"lat":32,"lon":-96}],start=datetime(2026,12,28,tzinfo=timezone.utc),
+    end=datetime(2026,12,30,tzinfo=timezone.utc))
+  self.assertEqual(out[0]["_provider"],"MET Norway")
+  vals=services.at_hour(out[0],datetime(2026,12,28,8,tzinfo=timezone.utc))
+  self.assertAlmostEqual(vals[0],22.37,places=1)   # 10 m/s -> mph
+  self.assertEqual(vals[2],0.0)                    # snow symbol: no rain
+  self.assertAlmostEqual(vals[3],1.0,places=2)     # 2.54mm liquid -> 1in snow at 10:1
+ def test_weather_grid_dedupe_reduces_calls(self):
+  from datetime import datetime,timezone
+  # Checkpoints on overlapping routes within one 0.1-degree cell share weather.
+  pts=[{"lat":32.71,"lon":-96.79},{"lat":32.74,"lon":-96.82},{"lat":32.68,"lon":-96.76}]
+  with patch("api.services.requests.get",return_value=self._wx_resp(200,1)) as get:
+   out=services.weather(pts,start=datetime(2026,12,28,tzinfo=timezone.utc),
+    end=datetime(2026,12,30,tzinfo=timezone.utc))
+  self.assertEqual(len(out),3); self.assertEqual(get.call_count,1)
+  self.assertEqual(len(get.call_args[1]["params"]["latitude"].split(",")),1)
  def test_geocode_denver_exact_first(self):
   r=MagicMock(status_code=200,headers={})
   r.json.return_value={"results":[
@@ -288,3 +315,46 @@ class WeatherResilienceTests(SimpleTestCase):
   with patch("api.services.requests.get",side_effect=[om,ph]):
    out=services.geocode("Denver")
   self.assertEqual(out[0]["label"],"Denver, Colorado, United States")
+
+class SpacingAndUnknownBannerTests(SimpleTestCase):
+ def test_spacing_25_honored_no_mile_before_destination(self):
+  route={"distance_mi":926.0,"duration_min":1000,"geometry":[[32,-96],[37,-92],[41.87,-87.62]]}
+  pts=services.sample(route,25)
+  dists=[p["distance_mi"] for p in pts]
+  self.assertEqual(dists[:4],[0.0,25.0,50.0,75.0])
+  self.assertEqual(dists[-1],926.0)
+  gaps=[round(b-a,1) for a,b in zip(dists,dists[1:])]
+  self.assertTrue(all(g>=12.5 for g in gaps),gaps)  # no 925->926 stub
+  self.assertTrue(all(g<=37.5 for g in gaps),gaps)
+  self.assertAlmostEqual(sum(p["segment_mi"] for p in pts),926.0,delta=1)
+ def test_spacing_10_and_50(self):
+  route={"distance_mi":100.0,"duration_min":100,"geometry":[[32,-96],[33,-95],[34,-94]]}
+  self.assertEqual([p["distance_mi"] for p in services.sample(route,10)][:3],[0.0,10.0,20.0])
+  self.assertEqual([p["distance_mi"] for p in services.sample(route,50)],[0.0,50.0,100.0])
+ def _plan_wx(self,wx):
+  from datetime import datetime,timezone
+  route={"distance_mi":100.0,"duration_min":120.0,"strategy":"recommended",
+   "provider":"OpenRouteService (HeiGIT) driving-hgv (recommended)",
+   "geometry":[[32+i*0.1,-96] for i in range(20)]}
+  with patch.object(services,"_ors_routes",return_value=[route]), \
+       patch.object(services,"weather",side_effect=lambda points,**kw:[wx() for _ in points]):
+   return services.plan_trip({"lat":32,"lon":-96},{"lat":34,"lon":-94},
+    datetime(2026,12,28,8,tzinfo=timezone.utc),0,25)
+ def test_unknown_weather_is_not_no_travel_banner(self):
+  d=self._plan_wx(lambda:{"hourly":{"time":[]},"_unavailable":True})
+  joined=" ".join(d["meta"]["warnings"])
+  self.assertEqual(d["meta"]["recommendation_status"],"provisional_unknown")
+  self.assertEqual(d["meta"]["checkpoint_spacing_mi"],25)
+  self.assertNotIn("every route has No Travel",joined)
+  self.assertIn("not No Travel",joined)
+  self.assertIn("NOT a certified safe recommendation",d["explanation"])
+  self.assertEqual(d["routes"][0]["summary"]["no_travel_mi"],0)
+  self.assertGreater(d["routes"][0]["summary"]["unknown_mi"],0)
+  self.assertEqual(d["routes"][0]["summary"]["eligibility"],"unknown_weather")
+ def test_real_no_travel_banner(self):
+  times=[f"2026-12-{day:02d}T{h:02d}:00" for day in range(27,31) for h in range(24)]
+  d=self._plan_wx(lambda:{"hourly":{"time":times,"wind_speed_10m":[60]*len(times),
+   "wind_gusts_10m":[70]*len(times),"rain":[0.0]*len(times),"snowfall":[0.0]*len(times)}})
+  self.assertEqual(d["meta"]["recommendation_status"],"none_no_travel")
+  self.assertIn("every route has No Travel"," ".join(d["meta"]["warnings"]))
+  self.assertEqual(d["routes"][0]["summary"]["eligibility"],"no_travel")

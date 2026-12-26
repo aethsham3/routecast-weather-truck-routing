@@ -50,7 +50,11 @@ def summarize(checkpoints):
  return {"miles_by_risk":{k:round(v,1) for k,v in miles.items()},
   "no_travel_mi":round(miles["no_travel"],1),"severe_mi":round(miles["severe"],1),
   "high_mi":round(miles["high"],1),"avg_risk":avg,
-  "unknown_mi":round(unknown,1),"eligible":miles["no_travel"]==0 and unknown==0 and total>0}
+  "unknown_mi":round(unknown,1),"eligible":miles["no_travel"]==0 and unknown==0 and total>0,
+  # Unknown (missing data) is not No Travel (known dangerous weather).
+  "eligibility":("eligible" if miles["no_travel"]==0 and unknown==0 and total>0 else
+   "no_travel_and_unknown" if miles["no_travel"]>0 and unknown>0 else
+   "no_travel" if miles["no_travel"]>0 else "unknown_weather")}
 def rank(routes):
  """No-Travel eligibility first, then PDF order Severe, High, avg, duration."""
  def key(r):

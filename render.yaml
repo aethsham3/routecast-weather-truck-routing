@@ -5,7 +5,7 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn config.wsgi
+    startCommand: gunicorn config.wsgi --timeout 120 --workers 1 --threads 4
     healthCheckPath: /api/health
     envVars:
       - key: DJANGO_DEBUG
