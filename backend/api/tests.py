@@ -997,3 +997,47 @@ class ReviewFixTests(SimpleTestCase):
                 {"lat": 32, "lon": -96}, {"lat": 34, "lon": -94}
             )
         self.assertEqual(len(routes), 1)
+
+
+class CorsAndOverlapRegressionTests(SimpleTestCase):
+    @override_settings(
+        CORS_ALLOW_ALL_ORIGINS=False,
+        CORS_ALLOWED_ORIGINS=["https://routecast-ahtasham.onrender.com"],
+        ALLOWED_HOSTS=["testserver"],
+    )
+    def test_cors_only_frontend_origin(self):
+        from django.test import Client
+
+        client = Client()
+        allowed = client.get(
+            "/api/health",
+            HTTP_ORIGIN="https://routecast-ahtasham.onrender.com",
+        )
+        self.assertEqual(
+            allowed.headers.get("Access-Control-Allow-Origin"),
+            "https://routecast-ahtasham.onrender.com",
+        )
+        denied = client.get("/api/health", HTTP_ORIGIN="https://example.invalid")
+        self.assertNotEqual(
+            denied.headers.get("Access-Control-Allow-Origin"),
+            "https://example.invalid",
+        )
+        self.assertNotEqual(denied.headers.get("Access-Control-Allow-Origin"), "*")
+
+    def test_denver_like_97_percent_overlap_retained_but_99_rejected(self):
+        # Denver-SLC live A/B were distinct provider strategies at 96.5%
+        # shared corridor: below the >98% duplicate threshold, so retained
+        # and flagged by plan_trip's >85% warning. Near-identical >98%
+        # geometry is still rejected as a duplicate.
+        def route(shared, far):
+            pts = [[39 + i * 0.1, -105] for i in range(shared)]
+            pts += [[45 + i * 0.1, -90] for i in range(far)]
+            return {"geometry": pts, "strategy": "x"}
+
+        base = route(100, 0)
+        denver_like = route(97, 3)
+        duplicate = route(99, 1)
+        self.assertAlmostEqual(services.route_overlap(base, denver_like), 0.97)
+        self.assertEqual(len(services._dedupe([base, denver_like])), 2)
+        self.assertAlmostEqual(services.route_overlap(base, duplicate), 0.99)
+        self.assertEqual(len(services._dedupe([base, duplicate])), 1)

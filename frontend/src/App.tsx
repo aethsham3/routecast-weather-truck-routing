@@ -7,6 +7,7 @@ import TripPanel, { type Sheet } from "./components/TripPanel";
 import { API } from "./constants";
 import type { Layer, Place, Route, View } from "./types";
 import { defaultDeparture, fmtFull, type Highlight } from "./utils";
+import { hashForPage, pageFromHash, type Page } from "./navigation";
 
 export default function App() {
   const [origin, setOrigin] = useState<Place | null>({
@@ -42,6 +43,19 @@ export default function App() {
   const [formOpen, setFormOpen] = useState(true);
   const [highlight, setHighlight] = useState<Highlight>(null);
   const [loadingLong, setLoadingLong] = useState(false);
+  const [page, setPage] = useState<Page>(() =>
+    pageFromHash(window.location.hash),
+  );
+
+  useEffect(() => {
+    const onHash = () => setPage(pageFromHash(window.location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  function go(next: Page) {
+    window.location.hash = hashForPage(next);
+    setPage(next);
+  }
 
   useEffect(() => {
     if (!playing) return;
@@ -139,72 +153,111 @@ export default function App() {
           <RouteIcon size={18} /> ROUTECAST
         </span>
         <span className="topSub">Truck dispatch · weather-aware routing</span>
+        <nav className="topNav" aria-label="Primary">
+          <button
+            className={page === "landing" ? "ghost active" : "ghost"}
+            onClick={() => go("landing")}
+          >
+            Overview
+          </button>
+          <button
+            className={page === "planner" ? "ghost active" : "ghost"}
+            onClick={() => go("planner")}
+          >
+            Planner
+          </button>
+        </nav>
         <button className="ghost topBtn" onClick={() => setDrawer(true)}>
           <ShieldAlert size={16} /> Risk rules
         </button>
       </header>
-      <main className="planner">
-        <TripPanel
-          origin={origin}
-          setOrigin={setOrigin}
-          dest={dest}
-          setDest={setDest}
-          dep={dep}
-          setDep={setDep}
-          load={load}
-          setLoad={setLoad}
-          spacing={spacing}
-          setSpacing={setSpacing}
-          loading={loading}
-          plan={plan}
-          err={err}
-          warn={warn}
-          routes={routes}
-          sel={sel}
-          setSel={setSel}
-          rec={rec}
-          recStatus={recStatus}
-          routeCount={routeCount}
-          selected={selected}
-          view={view}
-          hour={hour}
-          sheet={sheet}
-          setSheet={setSheet}
-          formOpen={formOpen}
-          setFormOpen={setFormOpen}
-          highlight={highlight}
-          setHighlight={setHighlight}
-          loadingLong={loadingLong}
-        />
-        <div className="mapCol">
-          <MapView
+      {page === "landing" ? (
+        <main className="landing">
+          <section className="landingCard">
+            <p className="small">Weather-aware truck routing</p>
+            <h1>Smarter Routes. Safer Deliveries.</h1>
+            <p>
+              ROUTECAST compares genuine HGV route options, samples forecast
+              weather at each checkpoint&apos;s estimated arrival time, applies
+              wind, rain, snow and load-weight risk rules, and recommends the
+              safest eligible route.
+            </p>
+            <ul>
+              <li>Up to three provider HGV routes, never fabricated</li>
+              <li>Checkpoint ETAs, risk summaries and corridor heatmap</li>
+              <li>
+                Wind, rain, snow and combined layers with a 0–48 hour slider
+              </li>
+            </ul>
+            <button className="cta" onClick={() => go("planner")}>
+              Open planner dashboard
+            </button>
+          </section>
+        </main>
+      ) : (
+        <main className="planner">
+          <TripPanel
+            origin={origin}
+            setOrigin={setOrigin}
+            dest={dest}
+            setDest={setDest}
+            dep={dep}
+            setDep={setDep}
+            load={load}
+            setLoad={setLoad}
+            spacing={spacing}
+            setSpacing={setSpacing}
+            loading={loading}
+            plan={plan}
+            err={err}
+            warn={warn}
             routes={routes}
-            selected={selected}
             sel={sel}
             setSel={setSel}
-            heat={heat}
-            setHeat={setHeat}
-            showCp={showCp}
-            setShowCp={setShowCp}
-            heatMode={heatMode}
-            setHeatMode={setHeatMode}
+            rec={rec}
+            recStatus={recStatus}
+            routeCount={routeCount}
+            selected={selected}
             view={view}
             hour={hour}
-            dep={dep}
-            highlight={highlight}
             sheet={sheet}
+            setSheet={setSheet}
+            formOpen={formOpen}
+            setFormOpen={setFormOpen}
+            highlight={highlight}
+            setHighlight={setHighlight}
+            loadingLong={loadingLong}
           />
-          <ForecastControls
-            view={view}
-            setView={setView}
-            hour={hour}
-            setHour={setHour}
-            playing={playing}
-            setPlaying={setPlaying}
-            sliderTime={sliderTime}
-          />
-        </div>
-      </main>
+          <div className="mapCol">
+            <MapView
+              routes={routes}
+              selected={selected}
+              sel={sel}
+              setSel={setSel}
+              heat={heat}
+              setHeat={setHeat}
+              showCp={showCp}
+              setShowCp={setShowCp}
+              heatMode={heatMode}
+              setHeatMode={setHeatMode}
+              view={view}
+              hour={hour}
+              dep={dep}
+              highlight={highlight}
+              sheet={sheet}
+            />
+            <ForecastControls
+              view={view}
+              setView={setView}
+              hour={hour}
+              setHour={setHour}
+              playing={playing}
+              setPlaying={setPlaying}
+              sliderTime={sliderTime}
+            />
+          </div>
+        </main>
+      )}
       <RiskDrawer open={drawer} onClose={() => setDrawer(false)} />
     </div>
   );
