@@ -1,6 +1,8 @@
 import { HEAT, LEVELS } from "./constants";
 import type { Cp, Layer, Route, View } from "./types";
 
+export { isHighlighted, type Highlight } from "./highlight";
+
 // datetime-local values are local wall-clock time, never UTC ISO strings.
 export function toLocalInputValue(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");

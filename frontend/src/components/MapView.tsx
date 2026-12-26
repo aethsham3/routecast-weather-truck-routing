@@ -13,7 +13,7 @@ import {
 } from "react-leaflet";
 import { LAYERS, RISK } from "../constants";
 import type { Layer, Route, View } from "../types";
-import { heatSegments, shown } from "../utils";
+import { heatSegments, isHighlighted, shown, type Highlight } from "../utils";
 
 function Fit({ routes, sheet }: { routes: Route[]; sheet: string }) {
   const map = useMap();
@@ -79,7 +79,7 @@ export default function MapView({
   view: View;
   hour: number;
   dep: string;
-  highlight: number | null;
+  highlight: Highlight;
   sheet: string;
 }) {
   const layerMeta = LAYERS.find((l) => l.id === heatMode)!;
@@ -217,10 +217,18 @@ export default function MapView({
             />
           </>
         )}
+        {selected && highlight && highlight[1] > highlight[0] && (
+          <Polyline
+            positions={selected.checkpoints
+              .slice(highlight[0], highlight[1] + 1)
+              .map((cp) => [cp.lat, cp.lon] as [number, number])}
+            pathOptions={{ color: "#17212B", weight: 7, opacity: 0.55 }}
+          />
+        )}
         {showCp &&
           selected?.checkpoints.map((cp, i) => {
             const c = shown(selected, cp, i, view, hour, dep);
-            const hl = highlight === i;
+            const hl = isHighlighted(highlight, i);
             return (
               <CircleMarker
                 key={i}

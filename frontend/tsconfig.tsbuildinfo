@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/main.tsx"],"version":"5.9.3"}
+{"root":["./src/App.tsx","./src/constants.ts","./src/highlight.ts","./src/main.tsx","./src/types.ts","./src/utils.ts","./src/components/Autocomplete.tsx","./src/components/CheckpointTable.tsx","./src/components/ForecastControls.tsx","./src/components/MapView.tsx","./src/components/RiskDrawer.tsx","./src/components/RouteCard.tsx","./src/components/TripPanel.tsx"],"version":"5.9.3"}

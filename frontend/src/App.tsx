@@ -6,7 +6,7 @@ import RiskDrawer from "./components/RiskDrawer";
 import TripPanel, { type Sheet } from "./components/TripPanel";
 import { API } from "./constants";
 import type { Layer, Place, Route, View } from "./types";
-import { defaultDeparture, fmtFull } from "./utils";
+import { defaultDeparture, fmtFull, type Highlight } from "./utils";
 
 export default function App() {
   const [origin, setOrigin] = useState<Place | null>({
@@ -40,7 +40,7 @@ export default function App() {
   const [drawer, setDrawer] = useState(false);
   const [sheet, setSheet] = useState<Sheet>("peek");
   const [formOpen, setFormOpen] = useState(true);
-  const [highlight, setHighlight] = useState<number | null>(null);
+  const [highlight, setHighlight] = useState<Highlight>(null);
   const [loadingLong, setLoadingLong] = useState(false);
 
   useEffect(() => {

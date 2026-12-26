@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AlertTriangle, ArrowRight, Loader2, Pencil } from "lucide-react";
 import type { Place, Route, View } from "../types";
-import { fmtDateTime, fmtDuration } from "../utils";
+import { fmtDateTime, fmtDuration, type Highlight } from "../utils";
 import Autocomplete from "./Autocomplete";
 import CheckpointTable from "./CheckpointTable";
 import RouteCard from "./RouteCard";
@@ -36,8 +36,8 @@ export default function TripPanel(p: {
   setSheet: (s: Sheet) => void;
   formOpen: boolean;
   setFormOpen: (b: boolean) => void;
-  highlight: number | null;
-  setHighlight: (i: number | null) => void;
+  highlight: Highlight;
+  setHighlight: (h: Highlight) => void;
 }) {
   const recRoute = p.routes.find((r) => r.id === p.rec);
   const reason = recRoute

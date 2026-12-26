@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { RISK } from "../constants";
 import type { Route, View } from "../types";
-import { fmtDateTime, shown } from "../utils";
+import { fmtDateTime, isHighlighted, shown, type Highlight } from "../utils";
 
 export default function CheckpointTable({
   route,
@@ -16,8 +16,8 @@ export default function CheckpointTable({
   view: View;
   hour: number;
   dep: string;
-  highlight: number | null;
-  setHighlight: (i: number | null) => void;
+  highlight: Highlight;
+  setHighlight: (h: Highlight) => void;
 }) {
   const [full, setFull] = useState(false);
   const rows = route.checkpoints.map((cp, i) => ({
@@ -64,8 +64,8 @@ export default function CheckpointTable({
             <button
               type="button"
               key={g.start}
-              className={`tlRow ${highlight !== null && highlight >= g.start && highlight <= g.end ? "hl" : ""}`}
-              onClick={() => setHighlight(g.start)}
+              className={`tlRow ${highlight !== null && highlight[0] === g.start && highlight[1] === g.end ? "hl" : ""}`}
+              onClick={() => setHighlight([g.start, g.end])}
             >
               <span
                 className="tlDot"
@@ -113,8 +113,8 @@ export default function CheckpointTable({
               {rows.map(({ i, c }) => (
                 <tr
                   key={i}
-                  className={highlight === i ? "hl" : ""}
-                  onClick={() => setHighlight(i)}
+                  className={isHighlighted(highlight, i) ? "hl" : ""}
+                  onClick={() => setHighlight([i, i])}
                 >
                   <td>{c.distance_mi}</td>
                   <td>{fmtDateTime(c.eta)}</td>
