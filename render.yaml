@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: routecast-ahtasham-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn config.wsgi
+    healthCheckPath: /api/health
+    envVars:
+      - key: DJANGO_DEBUG
+        value: "0"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: ALLOWED_HOSTS
+        value: routecast-ahtasham-api.onrender.com
+      - key: ORS_API_KEY
+        sync: false
+  - type: web
+    name: routecast-ahtasham
+    runtime: static
+    plan: free
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE
+        value: https://routecast-ahtasham-api.onrender.com

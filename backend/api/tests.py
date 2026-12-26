@@ -1,0 +1,236 @@
+from django.test import SimpleTestCase
+from .risk import wind_level,rain_level,snow_level,classify,summarize,rank
+class RiskTests(SimpleTestCase):
+ def test_wind_boundaries(self):
+  cases=[(24.9,"low"),(25,"moderate"),(34.9,"moderate"),(35,"high"),(44.9,"high"),(45,"severe"),(54.9,"severe"),(55,"no_travel")]
+  for v,e in cases: self.assertEqual(wind_level(v),e,v)
+ def test_load_rules(self):
+  self.assertEqual(wind_level(50,30000),"severe"); self.assertEqual(wind_level(50,30001),"no_travel")
+  self.assertEqual(wind_level(40,40000),"high"); self.assertEqual(wind_level(40,40001),"severe")
+  self.assertEqual(wind_level(60,0),"no_travel")
+ def test_rain_snow(self):
+  self.assertEqual(rain_level(0.09),"low"); self.assertEqual(rain_level(0.10),"moderate")
+  self.assertEqual(rain_level(0.25),"high"); self.assertEqual(rain_level(0.50),"severe")
+  self.assertEqual(rain_level(1.00),"severe"); self.assertEqual(rain_level(1.01),"no_travel")
+  self.assertEqual(snow_level(0.49),"low"); self.assertEqual(snow_level(0.5),"moderate")
+  self.assertEqual(snow_level(1.0),"high"); self.assertEqual(snow_level(2.0),"severe")
+  self.assertEqual(snow_level(3.0),"severe"); self.assertEqual(snow_level(3.01),"no_travel")
+ def test_max_factor(self): self.assertEqual(classify(10,0.6,0),("severe","rain"))
+ def test_rank_eligibility(self):
+  def r(label,nt,sev,high,avg,dur): return {"label":label,"duration_min":dur,"summary":{"eligible":nt==0,"no_travel_mi":nt,"severe_mi":sev,"high_mi":high,"avg_risk":avg}}
+  ranked=rank([r("A",25,0,0,1,100),r("B",0,50,0,2,200)])
+  self.assertEqual(ranked[0]["label"],"B")
+ def test_summarize_weighted(self):
+  s=summarize([{"segment_mi":25,"risk":"low"},{"segment_mi":5,"risk":"severe"}])
+  self.assertEqual(s["severe_mi"],5); self.assertAlmostEqual(s["avg_risk"],(25+20)/30,places=3)
+from unittest.mock import patch, MagicMock
+from django.test import override_settings
+from . import services
+class RoutingTests(SimpleTestCase):
+ def _resp(self,code,features=None):
+  r=MagicMock(status_code=code,text="err"); r.json.return_value={"features":features or []}; return r
+ def _feat(self,off=0):
+  return {"properties":{"summary":{"distance":100+off,"duration":3600}},"geometry":{"coordinates":[[-96+off,32],[-95+off,33],[-94+off,34]]}}
+ @override_settings(ORS_API_KEY="")
+ def test_missing_key_no_osrm(self):
+  with self.assertRaises(services.RoutingUnavailable): services._ors_routes({"lat":32,"lon":-96},{"lat":41,"lon":-87})
+ @override_settings(ORS_API_KEY="x")
+ def test_ors_endpoint_and_3_routes(self):
+  with patch("api.services.requests.post",return_value=self._resp(200,[self._feat(0),self._feat(.1),self._feat(.2)])) as post:
+   routes=services._ors_routes({"lat":32,"lon":-96},{"lat":41,"lon":-87})
+  self.assertEqual(len(routes),3); self.assertIn("api.heigit.org/openrouteservice/v2/directions/driving-hgv",post.call_args[0][0])
+ @override_settings(ORS_API_KEY="x")
+ def test_quota_and_invalid_key(self):
+  for code in (401,403,429):
+   with patch("api.services.requests.post",return_value=self._resp(code)):
+    with self.assertRaises(services.RoutingUnavailable): services._ors_routes({"lat":32,"lon":-96},{"lat":41,"lon":-87})
+ @override_settings(ORS_API_KEY="x")
+ def test_duplicate_geometry_deduped(self):
+  with patch("api.services.requests.post",return_value=self._resp(200,[self._feat(0),self._feat(0)])):
+   self.assertEqual(len(services._ors_routes({"lat":32,"lon":-96},{"lat":41,"lon":-87})),1)
+ def test_checkpoint_segment_sum(self):
+  route={"distance_mi":100,"duration_min":100,"geometry":[[32,-96],[33,-95],[34,-94]]}
+  pts=services.sample(route,25); self.assertAlmostEqual(sum(p["segment_mi"] for p in pts),100,delta=1)
+ def test_unknown_weather(self):
+  from .risk import summarize
+  s=summarize([{"segment_mi":25,"risk":None}]); self.assertFalse(s["eligible"])
+ @override_settings(ORS_API_KEY="x")
+ def test_long_distance_strategy_routes(self):
+  # alternatives 400 (100km limit) then 3 strategy calls with distinct geometry
+  responses=[self._resp(400),self._resp(200,[self._feat(0)]),self._resp(200,[self._feat(.1)]),self._resp(200,[self._feat(.2)])]
+  with patch("api.services.requests.post",side_effect=responses) as post:
+   routes=services._ors_routes({"lat":32,"lon":-96},{"lat":41,"lon":-87})
+  self.assertEqual(len(routes),3); self.assertEqual(post.call_count,4)
+  self.assertEqual([r["strategy"] for r in routes],["recommended","shortest","avoid highways"])
+class DistinctnessTests(SimpleTestCase):
+ def _route(self,pts,strategy="x"): return {"geometry":pts,"strategy":strategy,"distance_mi":100,"duration_min":100}
+ def test_overlap_identical_and_disjoint(self):
+  a=self._route([[32+i*0.1,-96] for i in range(20)])
+  b=self._route([[32+i*0.1,-96] for i in range(20)])
+  c=self._route([[40+i*0.1,-80] for i in range(20)])
+  self.assertEqual(services.route_overlap(a,b),1.0)
+  self.assertEqual(services.route_overlap(a,c),0.0)
+ def test_near_identical_rejected(self):
+  a=self._route([[32+i*0.1,-96] for i in range(50)])
+  near=self._route([[32+i*0.1,-96] for i in range(50)])
+  far=self._route([[40+i*0.1,-80] for i in range(50)])
+  self.assertEqual(len(services._select_distinct([a,near,far],3)),2)
+ def test_select_most_diverse_three(self):
+  a=self._route([[32+i*0.1,-96] for i in range(20)],"recommended")
+  similar=self._route([[32+i*0.1,-95.9] for i in range(20)],"shortest")
+  far1=self._route([[40+i*0.1,-80] for i in range(20)],"avoid highways")
+  far2=self._route([[45+i*0.1,-70] for i in range(20)],"avoid tollways")
+  chosen=services._select_distinct([a,similar,far1,far2],3)
+  self.assertEqual(len(chosen),3); self.assertEqual(chosen[0]["strategy"],"recommended")
+  self.assertIn("avoid highways",[r["strategy"] for r in chosen])
+class RouteCountIntegrationTests(SimpleTestCase):
+ # Full plan_trip flow with routing + weather mocked (mock data only in tests):
+ # verifies 1-, 2- and 3-route responses, warnings, meta and recommendation.
+ def _route(self,off,strategy):
+  return {"distance_mi":100.0,"duration_min":120.0,"strategy":strategy,
+   "provider":f"OpenRouteService (HeiGIT) driving-hgv ({strategy})",
+   "geometry":[[32+off+i*0.1,-96+off] for i in range(20)]}
+ def _plan(self,n):
+  from datetime import datetime,timezone
+  routes=[self._route(i*2,f"s{i}") for i in range(n)]
+  # weather(): one series per checkpoint; hourly calm weather for 7 days
+  def fake_weather(points):
+   times=[f"2026-12-{d:02d}T{h:02d}:00" for d in range(27,34) for h in range(24)]
+   return [{"hourly":{"time":times,"wind_speed_10m":[10]*len(times),
+     "wind_gusts_10m":[15]*len(times),"rain":[0.0]*len(times),"snowfall":[0.0]*len(times)}}
+    for _ in points]
+  with patch.object(services,"_ors_routes",return_value=routes), \
+       patch.object(services,"weather",side_effect=fake_weather):
+   return services.plan_trip({"lat":32,"lon":-96},{"lat":34,"lon":-94},
+    datetime(2026,12,28,8,tzinfo=timezone.utc),35000,50)
+ def test_one_route_response(self):
+  d=self._plan(1)
+  self.assertEqual(len(d["routes"]),1); self.assertEqual(d["meta"]["route_count"],1)
+  self.assertEqual(d["meta"]["route_count_requested"],3)
+  self.assertTrue(any("Only 1 genuine HGV route" in w for w in d["meta"]["warnings"]))
+  self.assertEqual(d["recommended_route_id"],0)
+ def test_two_route_response(self):
+  d=self._plan(2)
+  self.assertEqual(len(d["routes"]),2); self.assertEqual(d["meta"]["route_count"],2)
+  self.assertTrue(any("Only 2 distinct genuine HGV routes" in w for w in d["meta"]["warnings"]))
+  self.assertEqual(len(d["meta"]["pairwise_overlap"]),1)
+ def test_three_route_response(self):
+  d=self._plan(3)
+  self.assertEqual(len(d["routes"]),3); self.assertEqual(d["meta"]["route_count"],3)
+  self.assertFalse(any("Only" in w for w in d["meta"]["warnings"]))
+  self.assertEqual(len(d["meta"]["pairwise_overlap"]),3)
+  for r in d["routes"]:
+   self.assertIn("driving-hgv",r["provider"]); self.assertTrue(r["strategy"])
+   self.assertEqual(len(r["hourly_risk"][0]),49)  # 0-48h slider frames
+   self.assertTrue(all(c["risk"]=="low" for c in r["checkpoints"]))
+ def test_high_overlap_pair_flagged(self):
+  from datetime import datetime,timezone
+  a=self._route(0,"recommended"); b=self._route(0.001,"shortest"); c=self._route(4,"avoid highways")
+  def fake_weather(points):
+   times=[f"2026-12-{d:02d}T{h:02d}:00" for d in range(27,34) for h in range(24)]
+   return [{"hourly":{"time":times,"wind_speed_10m":[10]*len(times),
+     "wind_gusts_10m":[15]*len(times),"rain":[0.0]*len(times),"snowfall":[0.0]*len(times)}}
+    for _ in points]
+  with patch.object(services,"_ors_routes",return_value=[a,b,c]), \
+       patch.object(services,"weather",side_effect=fake_weather):
+   d=services.plan_trip({"lat":32,"lon":-96},{"lat":34,"lon":-94},
+    datetime(2026,12,28,8,tzinfo=timezone.utc),0,50)
+  self.assertTrue(any("share" in w and "corridor" in w for w in d["meta"]["warnings"]))
+ @override_settings(ORS_API_KEY="x")
+ def test_native_duplicate_alternatives_filled_by_strategy(self):
+  # Dallas-Fort Worth pattern: native alternatives contain a near-duplicate,
+  # so only 2 distinct; strategy pool must fill a genuine third HGV route.
+  def resp(code,features=None):
+   r=MagicMock(status_code=code,text="err"); r.json.return_value={"features":features or []}; return r
+  def feat(off):
+   return {"properties":{"summary":{"distance":32+off,"duration":2400}},
+    "geometry":{"coordinates":[[-96.8,32.7+off],[-97.0,32.75+off],[-97.33,32.75+off]]}}
+  responses=[resp(200,[feat(0),feat(0),feat(0.5)]),  # alt: dup + distinct
+             resp(200,[feat(0)]),                     # recommended = dup
+             resp(200,[feat(0)]),                     # shortest = dup
+             resp(200,[feat(1.0)])]                   # avoid highways = new corridor
+  with patch("api.services.requests.post",side_effect=responses):
+   routes=services._ors_routes({"lat":32.7,"lon":-96.8},{"lat":32.75,"lon":-97.33})
+  self.assertEqual(len(routes),3)
+  self.assertIn("avoid highways",[r["strategy"] for r in routes])
+
+class HeatmapLayerAndEtaTests(SimpleTestCase):
+ def test_layers_use_own_variable(self):
+  from .risk import layer_scores
+  # Calm wind, severe rain, low snow: layers must genuinely differ.
+  self.assertEqual(layer_scores(10,0.6,0.1),{"combined":4,"wind":1,"rain":4,"snow":1})
+  self.assertEqual(layer_scores(40,0.0,2.5),{"combined":4,"wind":3,"rain":1,"snow":4})
+ def test_wind_layer_load_adjusted(self):
+  from .risk import layer_scores
+  self.assertEqual(layer_scores(50,0,0,30000)["wind"],4)   # severe, exact 30k no trigger
+  self.assertEqual(layer_scores(50,0,0,30001)["wind"],5)   # no travel >30k
+  self.assertEqual(layer_scores(50,0,0,35000)["combined"],5)
+  self.assertEqual(layer_scores(40,0,0,40000)["wind"],3)
+  self.assertEqual(layer_scores(40,0,0,40001)["wind"],4)
+  # Load never changes rain/snow layers
+  self.assertEqual(layer_scores(10,0.6,2.5,45000)["rain"],4)
+  self.assertEqual(layer_scores(10,0.6,2.5,45000)["snow"],4)
+ def test_unknown_layer_never_low(self):
+  from .risk import layer_scores, classify
+  self.assertEqual(layer_scores(None,0,0),{"combined":0,"wind":0,"rain":1,"snow":1})
+  self.assertEqual(layer_scores(10,None,None)["combined"],0)
+  self.assertEqual(classify(None,0,0),(None,None))
+ def _eta_plan(self,load=0):
+  from datetime import datetime,timezone,timedelta
+  route={"distance_mi":100.0,"duration_min":120.0,"strategy":"recommended",
+   "provider":"OpenRouteService (HeiGIT) driving-hgv (recommended)",
+   "geometry":[[32+i*0.1,-96] for i in range(20)]}
+  base=datetime(2026,12,27,tzinfo=timezone.utc)
+  times=[(base+timedelta(hours=h)).strftime("%Y-%m-%dT%H:00") for h in range(24*7)]
+  # Wind rises by hour of day: 08:00=10 low, 09:00=30 moderate, 10:00=50 severe.
+  # Rain constant severe, snow low -> layers differ at every frame.
+  def fake_weather(points):
+   return [{"hourly":{"time":times,
+     "wind_speed_10m":[10+20*max(0,int(t[11:13])-8) if int(t[11:13])>=8 else 10 for t in times],
+     "wind_gusts_10m":[15]*len(times),"rain":[0.6]*len(times),"snowfall":[0.1]*len(times)}}
+    for _ in points]
+  with patch.object(services,"_ors_routes",return_value=[route]), \
+       patch.object(services,"weather",side_effect=fake_weather):
+   return services.plan_trip({"lat":32,"lon":-96},{"lat":34,"lon":-94},
+    datetime(2026,12,28,8,tzinfo=timezone.utc),load,50)
+ def test_eta_view_checkpoint_matching(self):
+  d=self._eta_plan(); r=d["routes"][0]; cps=r["checkpoints"]
+  self.assertEqual([c["distance_mi"] for c in cps],[0.0,50.0,100.0])
+  # ETA weather: 08:00/09:00/10:00 wind 10/30/50, rain severe drives combined
+  self.assertEqual([c["wind_mph"] for c in cps],[10,30,50])
+  self.assertEqual([c["risk_layers"]["wind"] for c in cps],[1,2,4])
+  self.assertTrue(all(c["risk_layers"]["rain"]==4 for c in cps))
+  self.assertTrue(all(c["risk_layers"]["snow"]==1 for c in cps))
+  self.assertEqual([c["weather_timestamp"] for c in cps],
+   ["2026-12-28T08:00:00+00:00","2026-12-28T09:00:00+00:00","2026-12-28T10:00:00+00:00"])
+  # Hourly frames are departure-anchored and differ from ETA at later checkpoints:
+  # frame 0 (08:00) wind low for every checkpoint; frame 2 (10:00) wind severe.
+  self.assertEqual(r["hourly_layers"]["wind"][2][0],1)
+  self.assertEqual(r["hourly_layers"]["wind"][2][2],4)
+  self.assertEqual(r["hourly_values"]["wind_mph"][2][0],10)
+  self.assertEqual(r["hourly_values"]["rain_in_hr"][0][0],0.6)
+  for layer in ("combined","wind","rain","snow"):
+   self.assertEqual(len(r["hourly_layers"][layer]),3)
+   self.assertTrue(all(len(row)==49 for row in r["hourly_layers"][layer]))
+  self.assertEqual(r["hourly_risk"],r["hourly_layers"]["combined"])  # back-compat
+ def test_eta_load_adjusted_combined(self):
+  d=self._eta_plan(load=35000); cps=d["routes"][0]["checkpoints"]
+  self.assertEqual(cps[2]["risk_layers"]["wind"],5)  # 50mph + >30k lb
+  self.assertEqual(cps[2]["risk"],"no_travel")
+ def test_unknown_forecast_frames(self):
+  from datetime import datetime,timezone,timedelta
+  route={"distance_mi":100.0,"duration_min":120.0,"strategy":"recommended",
+   "provider":"OpenRouteService (HeiGIT) driving-hgv (recommended)",
+   "geometry":[[32+i*0.1,-96] for i in range(20)]}
+  def fake_weather(points):  # forecast ends before departure
+   times=["2026-12-27T00:00"]
+   return [{"hourly":{"time":times,"wind_speed_10m":[10],"wind_gusts_10m":[15],
+     "rain":[0.0],"snowfall":[0.0]}} for _ in points]
+  with patch.object(services,"_ors_routes",return_value=[route]), \
+       patch.object(services,"weather",side_effect=fake_weather):
+   d=services.plan_trip({"lat":32,"lon":-96},{"lat":34,"lon":-94},
+    datetime(2026,12,28,8,tzinfo=timezone.utc),0,50)
+  r=d["routes"][0]
+  self.assertTrue(all(c["risk"] is None and c["weather_timestamp"] is None for c in r["checkpoints"]))
+  self.assertTrue(all(v==0 for layer in r["hourly_layers"].values() for row in layer for v in row))
+  self.assertFalse(r["summary"]["eligible"])
