@@ -53,7 +53,7 @@ API: `GET /api/health`, `GET /api/geocode?q=`, `POST /api/plan {origin:{label,la
 Route-count honesty: API `meta` reports `route_count`/`route_count_requested` and pairwise corridor overlap; 1- or 2-route trips and high-overlap pairs (>85% shared corridor, e.g. Denver→Salt Lake City recommended/shortest share 96.5% on US-40) are flagged in UI warnings — a third route is never fabricated or forced via invented waypoints. Native alternatives containing near-duplicates (Dallas→Fort Worth) are filled from the HGV strategy pool. Full evidence: `../route-provider-feasibility.md`.
 
 ## Tests
-39 Django tests cover every wind/rain/snow boundary, load rules (30,000/40,000 strict >), worst-factor, distance-weighted average, No-Travel eligibility ranking, geometry distinctness, 1/2/3-route plan integration, high-overlap flagging, and provider error handling, heatmap layer scores (own-variable, load-adjusted wind, Unknown), ETA checkpoint weather matching vs departure-anchored hourly frames, and unknown forecast frames.
+41 Django tests cover every wind/rain/snow boundary, load rules (30,000/40,000 strict >), worst-factor, distance-weighted average, No-Travel eligibility ranking, geometry distinctness, 1/2/3-route plan integration, high-overlap flagging, and provider error handling, heatmap layer scores (own-variable, load-adjusted wind, Unknown), ETA checkpoint weather matching vs departure-anchored hourly frames, and unknown forecast frames.
 
 ## Limitations / future work
 No accounts, traffic, rest breaks, vehicle dimensions/hazmat, or legal truck restrictions. ETA interpolates provider duration by distance. Forecast unavailable checkpoints are grey and excluded from averages, never shown as Low.

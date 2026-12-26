@@ -93,7 +93,7 @@ def _select_distinct(routes,count=3):
   nxt=min(pool,key=lambda r:max(route_overlap(r,c) for c in chosen))
   chosen.append(nxt); pool.remove(nxt)
  return chosen
-def _ors_routes(o,d):
+def _ors_routes_uncached(o,d):
  key=settings.ORS_API_KEY
  if not key: raise RoutingUnavailable("HGV routing unavailable: ORS_API_KEY not configured in backend environment. No car-routing fallback is used for truck recommendations.")
  coords=[[o["lon"],o["lat"]],[d["lon"],d["lat"]]]
@@ -128,6 +128,11 @@ def _ors_routes(o,d):
  routes=_select_distinct(routes,3)
  if not routes: raise RoutingUnavailable("HGV routing unavailable: ORS returned no valid HGV routes.")
  return routes
+def _ors_routes(o,d):
+ # 10-minute cache: repeat/demo plans for the same trip cost no ORS quota
+ # and return fast. Key rounded to ~100 m.
+ return _cached(("ors",round(o["lat"],3),round(o["lon"],3),round(d["lat"],3),round(d["lon"],3)),
+  600,lambda:_ors_routes_uncached(o,d))
 def haversine(a,b):
  R=3958.8; p1,p2=math.radians(a[0]),math.radians(b[0])
  dp=math.radians(b[0]-a[0]); dl=math.radians(b[1]-a[1])
@@ -219,9 +224,10 @@ def weather(points,start=None,end=None):
    "hourly":"wind_speed_10m,wind_gusts_10m,rain,snowfall",
    "wind_speed_unit":"mph","precipitation_unit":"inch","timezone":"UTC",
    "start_hour":sh.strftime("%Y-%m-%dT%H:%M"),"end_hour":eh.strftime("%Y-%m-%dT%H:%M")}
-  series=None
+  series=None; rate_limited=False
   try:
    r=_get_retry("https://api.open-meteo.com/v1/forecast",params,timeout=20,attempts=2)
+   rate_limited=r is not None and r.status_code==429
    if r is not None and r.status_code==200:
     data=r.json(); series=data if isinstance(data,list) else [data]
     if len(series)!=len(chunk): series=None
@@ -235,6 +241,10 @@ def weather(points,start=None,end=None):
     for i in todo[k]: out[i]=series[n]
   else:
    failed.extend(chunk)
+   if rate_limited:
+    # Circuit breaker: a 429 from this IP will hit every remaining chunk.
+    # Stop hammering Open-Meteo; MET Norway fallback handles the rest.
+    failed.extend(uniq[j+25:]); break
  if failed:
   from concurrent.futures import ThreadPoolExecutor
   def fetch(k):

@@ -27,6 +27,7 @@ from unittest.mock import patch, MagicMock
 from django.test import override_settings
 from . import services
 class RoutingTests(SimpleTestCase):
+ def setUp(self): services._cache.clear()
  def _resp(self,code,features=None):
   r=MagicMock(status_code=code,text="err"); r.json.return_value={"features":features or []}; return r
  def _feat(self,off=0):
@@ -84,6 +85,7 @@ class DistinctnessTests(SimpleTestCase):
   self.assertEqual(len(chosen),3); self.assertEqual(chosen[0]["strategy"],"recommended")
   self.assertIn("avoid highways",[r["strategy"] for r in chosen])
 class RouteCountIntegrationTests(SimpleTestCase):
+ def setUp(self): services._cache.clear()
  # Full plan_trip flow with routing + weather mocked (mock data only in tests):
  # verifies 1-, 2- and 3-route responses, warnings, meta and recommendation.
  def _route(self,off,strategy):
@@ -358,3 +360,33 @@ class SpacingAndUnknownBannerTests(SimpleTestCase):
   self.assertEqual(d["meta"]["recommendation_status"],"none_no_travel")
   self.assertIn("every route has No Travel"," ".join(d["meta"]["warnings"]))
   self.assertEqual(d["routes"][0]["summary"]["eligibility"],"no_travel")
+
+class CircuitBreakerAndRouteCacheTests(SimpleTestCase):
+ def setUp(self): services._cache.clear()
+ def test_openmeteo_429_circuit_breaker(self):
+  from datetime import datetime,timezone
+  pts=[{"lat":30+i*0.2,"lon":-96} for i in range(75)]  # 3 chunks of 25
+  met=MagicMock(status_code=200,headers={})
+  met.json.return_value={"properties":{"timeseries":[
+   {"time":"2026-12-28T08:00:00Z","data":{"instant":{"details":{"wind_speed":5.0}},
+    "next_1_hours":{"summary":{"symbol_code":"clearsky_day"},"details":{"precipitation_amount":0.0}}}}]}}
+  om_calls=[]
+  def fake_get(url,**kw):
+   if "met.no" in url: return met
+   om_calls.append(url); return MagicMock(status_code=429,headers={})
+  with patch("api.services.requests.get",side_effect=fake_get), patch("api.services.time.sleep"):
+   out=services.weather(pts,start=datetime(2026,12,28,tzinfo=timezone.utc),
+    end=datetime(2026,12,30,tzinfo=timezone.utc))
+  self.assertEqual(len(om_calls),2)  # first chunk + 1 retry, then breaker trips
+  self.assertTrue(all(v.get("_provider")=="MET Norway" for v in out))
+ @override_settings(ORS_API_KEY="x")
+ def test_ors_routes_cached(self):
+  feat={"properties":{"summary":{"distance":100,"duration":3600}},
+   "geometry":{"coordinates":[[-96,32],[-95,33],[-94,34]]}}
+  resp=MagicMock(status_code=200,text=""); resp.json.return_value={"features":[feat]}
+  with patch("api.services.requests.post",return_value=resp) as post:
+   a=services._ors_routes({"lat":32,"lon":-96},{"lat":34,"lon":-94})
+   first=post.call_count
+   b=services._ors_routes({"lat":32,"lon":-96},{"lat":34,"lon":-94})
+  self.assertEqual(len(a),1); self.assertGreater(first,0)
+  self.assertEqual(post.call_count,first)  # second plan: cache, no ORS calls
