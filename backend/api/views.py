@@ -9,7 +9,7 @@ def geocode(request):
  q=request.GET.get("q","").strip()
  if len(q)<3: return Response({"results":[]})
  try: return Response({"results":services.geocode(q)})
- except Exception as e: return Response({"error":str(e)},status=502)
+ except Exception: return Response({"error":"Location search unavailable right now. Try again in a moment."},status=502)
 @api_view(["POST"])
 def plan(request):
  d=request.data
@@ -21,4 +21,6 @@ def plan(request):
   if dep.tzinfo is None: raise ValueError("Departure must include timezone")
   return Response(services.plan_trip(d["origin"],d["destination"],dep,load,spacing))
  except KeyError as e: return Response({"error":f"Missing {e}"},status=400)
- except Exception as e: return Response({"error":str(e)},status=502)
+ except services.RoutingUnavailable as e: return Response({"error":str(e)[:300]},status=502)
+ except ValueError as e: return Response({"error":str(e)[:300]},status=400)
+ except Exception: return Response({"error":"Planning failed right now. Please try again in a moment."},status=502)

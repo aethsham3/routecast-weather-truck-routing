@@ -1,4 +1,4 @@
-import math, os, requests
+import math, os, time, requests
 from datetime import datetime, timedelta, timezone
 from django.conf import settings
 from .risk import classify, summarize, rank, SCORE, layer_scores
@@ -6,14 +6,58 @@ UA={"User-Agent":"ROUTECAST-SpotterAssessment/1.0"}
 ORS_URL="https://api.heigit.org/openrouteservice/v2/directions/driving-hgv/geojson"
 class RoutingUnavailable(Exception): pass
 MI=1609.344
+_cache={}
+def _cached(key,ttl,fn):
+ now=time.time(); hit=_cache.get(key)
+ if hit and hit[0]>now: return hit[1]
+ val=fn(); _cache[key]=(now+ttl,val); return val
+def _get_retry(url,params,timeout=15,attempts=3):
+ # Retry only transient 429/5xx with capped backoff; honour Retry-After.
+ last=None
+ for i in range(attempts):
+  try:
+   r=requests.get(url,params=params,headers=UA,timeout=timeout)
+  except requests.RequestException as e:
+   last=e
+   if i<attempts-1: time.sleep(min(2**i,4)); continue
+   raise
+  if r.status_code==429 or r.status_code>=500:
+   last=r
+   if i<attempts-1:
+    wait=min(float(r.headers.get("Retry-After") or 2**i),5)
+    time.sleep(max(wait,0.5)); continue
+  return r
+ return last
 def geocode(q):
- r=requests.get("https://photon.komoot.io/api/",params={"q":q,"limit":6},headers=UA,timeout=10); r.raise_for_status()
- out=[]
- for f in r.json().get("features",[]):
-  p=f["properties"]; lon,lat=f["geometry"]["coordinates"]
-  label=", ".join(str(p[k]) for k in ("name","city","state","country") if p.get(k))
-  out.append({"label":label,"lat":lat,"lon":lon})
- return out
+ q=q.strip()
+ def fetch():
+  # Primary: Open-Meteo geocoding (city search, free, no key) — reliable for
+  # plain city names like "Denver" where Photon returned poor/no matches.
+  out=[]; seen=set()
+  try:
+   r=_get_retry("https://geocoding-api.open-meteo.com/v1/search",
+    {"name":q,"count":10,"language":"en","format":"json"},timeout=10)
+   if r is not None and r.status_code==200:
+    for x in r.json().get("results") or []:
+     label=", ".join(str(x[k]) for k in ("name","admin1","country") if x.get(k))
+     if label.lower() in seen: continue
+     seen.add(label.lower()); out.append({"label":label,"lat":x["latitude"],"lon":x["longitude"]})
+  except Exception:
+   out=[]
+  if not out:
+   # Fallback: Photon / OpenStreetMap for non-city places.
+   r=_get_retry("https://photon.komoot.io/api/",{"q":q,"limit":10,"lang":"en"},timeout=10)
+   if r is None or r.status_code!=200: raise RuntimeError("Location search unavailable right now. Try again in a moment.")
+   for f in r.json().get("features",[]):
+    pr=f["properties"]; lon,lat=f["geometry"]["coordinates"]
+    label=", ".join(str(pr[k]) for k in ("name","city","state","country") if pr.get(k))
+    if not label or label.lower() in seen: continue
+    seen.add(label.lower()); out.append({"label":label,"lat":lat,"lon":lon})
+  # Exact city-name matches first (Denver -> Denver, Colorado before suburbs).
+  ql=q.lower()
+  out.sort(key=lambda o:0 if o["label"].split(",")[0].strip().lower()==ql else 1)
+  return out[:6]
+ return _cached(("geocode",q.lower()),3600,fetch)
 def _ors_call(key,body):
  r=requests.post(ORS_URL,json=body,headers={**UA,"Authorization":key},timeout=25)
  if r.status_code in (401,403): raise RoutingUnavailable(f"HGV routing unavailable: ORS authorization/quota error ({r.status_code}). Check free key/quota.")
@@ -109,19 +153,50 @@ def sample(route,spacing):
   nxt=pts[i+1]["distance_mi"] if i+1<len(pts) else total
   p["segment_mi"]=round(max(0,nxt-p["distance_mi"]),1)
  return pts
-def weather(points):
- # Open-Meteo multi-coordinate, chunk 50
- out=[]
- for i in range(0,len(points),50):
-  chunk=points[i:i+50]
-  params={"latitude":",".join(str(p["lat"]) for p in chunk),"longitude":",".join(str(p["lon"]) for p in chunk),
-   "hourly":"wind_speed_10m,wind_gusts_10m,rain,snowfall","wind_speed_unit":"mph","precipitation_unit":"inch",
-   "timezone":"UTC","forecast_days":7}
-  r=requests.get("https://api.open-meteo.com/v1/forecast",params=params,headers=UA,timeout=30); r.raise_for_status()
-  data=r.json(); out.extend(data if isinstance(data,list) else [data])
+def weather(points,start=None,end=None):
+ # Open-Meteo multi-coordinate batching with:
+ #  - one request per up-to-100 locations (was 50) and only the date range
+ #    actually needed (was a full 7-day forecast for every checkpoint),
+ #    which is what triggered free-tier 429s on long routes;
+ #  - an in-process TTL cache so overlapping/repeat checkpoints cost nothing;
+ #  - retry with backoff on 429/5xx;
+ #  - graceful degradation: a chunk that still fails yields Unknown weather
+ #    for those checkpoints instead of failing the whole plan.
+ start=start or datetime.now(timezone.utc)
+ end=end or (start+timedelta(hours=49))
+ sd=start.astimezone(timezone.utc).date().isoformat()
+ ed=end.astimezone(timezone.utc).date().isoformat()
+ keys=[(round(p["lat"],3),round(p["lon"],3),sd,ed) for p in points]
+ out=[None]*len(points); todo={}
+ now=time.time()
+ for i,k in enumerate(keys):
+  hit=_cache.get(("wx",)+k)
+  if hit and hit[0]>now: out[i]=hit[1]
+  else: todo.setdefault(k,[]).append(i)
+ uniq=list(todo)
+ for j in range(0,len(uniq),100):
+  chunk=uniq[j:j+100]
+  params={"latitude":",".join(str(k[0]) for k in chunk),
+   "longitude":",".join(str(k[1]) for k in chunk),
+   "hourly":"wind_speed_10m,wind_gusts_10m,rain,snowfall",
+   "wind_speed_unit":"mph","precipitation_unit":"inch","timezone":"UTC",
+   "start_date":sd,"end_date":ed}
+  series=None
+  try:
+   r=_get_retry("https://api.open-meteo.com/v1/forecast",params,timeout=30)
+   if r is not None and r.status_code==200:
+    data=r.json(); series=data if isinstance(data,list) else [data]
+    if len(series)!=len(chunk): series=None
+  except Exception:
+   series=None
+  for n,k in enumerate(chunk):
+   val=series[n] if series else {"hourly":{"time":[]},"_unavailable":True}
+   if series: _cache[("wx",)+k]=(now+1800,val)
+   for i in todo[k]: out[i]=val
  return out
 def at_hour(series,when):
- times=series["hourly"]["time"]
+ times=(series.get("hourly") or {}).get("time") or []
+ if not times: return None
  # nearest hour floor
  key=when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00")
  if key not in times: return None
@@ -149,7 +224,10 @@ def plan_trip(origin,dest,departure,load_lb,spacing):
  all_pts=[]; per=[]
  for route in routes:
   pts=sample(route,spacing); per.append(pts); all_pts.extend(pts)
- series=weather(all_pts)
+ wx_end=departure+timedelta(hours=max(49,max(r["duration_min"] for r in routes)/60+1))
+ series=weather(all_pts,start=departure,end=wx_end)
+ if any(s.get("_unavailable") for s in series):
+  warnings.append("Weather provider rate limit: some checkpoints show Unknown weather (never treated as Low). Routes are still shown; try again in a few minutes for full weather.")
  idx=0; result=[]
  for ri,route in enumerate(routes):
   pts=per[ri]; cps=[]

@@ -94,7 +94,7 @@ class RouteCountIntegrationTests(SimpleTestCase):
   from datetime import datetime,timezone
   routes=[self._route(i*2,f"s{i}") for i in range(n)]
   # weather(): one series per checkpoint; hourly calm weather for 7 days
-  def fake_weather(points):
+  def fake_weather(points,**kw):
    times=[f"2026-12-{d:02d}T{h:02d}:00" for d in range(27,34) for h in range(24)]
    return [{"hourly":{"time":times,"wind_speed_10m":[10]*len(times),
      "wind_gusts_10m":[15]*len(times),"rain":[0.0]*len(times),"snowfall":[0.0]*len(times)}}
@@ -126,7 +126,7 @@ class RouteCountIntegrationTests(SimpleTestCase):
  def test_high_overlap_pair_flagged(self):
   from datetime import datetime,timezone
   a=self._route(0,"recommended"); b=self._route(0.001,"shortest"); c=self._route(4,"avoid highways")
-  def fake_weather(points):
+  def fake_weather(points,**kw):
    times=[f"2026-12-{d:02d}T{h:02d}:00" for d in range(27,34) for h in range(24)]
    return [{"hourly":{"time":times,"wind_speed_10m":[10]*len(times),
      "wind_gusts_10m":[15]*len(times),"rain":[0.0]*len(times),"snowfall":[0.0]*len(times)}}
@@ -184,7 +184,7 @@ class HeatmapLayerAndEtaTests(SimpleTestCase):
   times=[(base+timedelta(hours=h)).strftime("%Y-%m-%dT%H:00") for h in range(24*7)]
   # Wind rises by hour of day: 08:00=10 low, 09:00=30 moderate, 10:00=50 severe.
   # Rain constant severe, snow low -> layers differ at every frame.
-  def fake_weather(points):
+  def fake_weather(points,**kw):
    return [{"hourly":{"time":times,
      "wind_speed_10m":[10+20*max(0,int(t[11:13])-8) if int(t[11:13])>=8 else 10 for t in times],
      "wind_gusts_10m":[15]*len(times),"rain":[0.6]*len(times),"snowfall":[0.1]*len(times)}}
@@ -222,7 +222,7 @@ class HeatmapLayerAndEtaTests(SimpleTestCase):
   route={"distance_mi":100.0,"duration_min":120.0,"strategy":"recommended",
    "provider":"OpenRouteService (HeiGIT) driving-hgv (recommended)",
    "geometry":[[32+i*0.1,-96] for i in range(20)]}
-  def fake_weather(points):  # forecast ends before departure
+  def fake_weather(points,**kw):  # forecast ends before departure
    times=["2026-12-27T00:00"]
    return [{"hourly":{"time":times,"wind_speed_10m":[10],"wind_gusts_10m":[15],
      "rain":[0.0],"snowfall":[0.0]}} for _ in points]
@@ -234,3 +234,57 @@ class HeatmapLayerAndEtaTests(SimpleTestCase):
   self.assertTrue(all(c["risk"] is None and c["weather_timestamp"] is None for c in r["checkpoints"]))
   self.assertTrue(all(v==0 for layer in r["hourly_layers"].values() for row in layer for v in row))
   self.assertFalse(r["summary"]["eligible"])
+
+class WeatherResilienceTests(SimpleTestCase):
+ def setUp(self): services._cache.clear()
+ def _wx_resp(self,code,n=1):
+  r=MagicMock(status_code=code,headers={})
+  r.json.return_value=[{"hourly":{"time":["2026-12-28T08:00"],"wind_speed_10m":[10],
+   "wind_gusts_10m":[15],"rain":[0.0],"snowfall":[0.0]}} for _ in range(n)]
+  return r
+ def test_weather_batches_100_and_date_range(self):
+  from datetime import datetime,timezone,timedelta
+  pts=[{"lat":32+i*0.1,"lon":-96} for i in range(150)]
+  with patch("api.services.requests.get",side_effect=lambda *a,**k:self._wx_resp(200,len(k["params"]["latitude"].split(",")))) as get:
+   out=services.weather(pts,start=datetime(2026,12,28,8,tzinfo=timezone.utc),
+    end=datetime(2026,12,30,9,tzinfo=timezone.utc))
+  self.assertEqual(len(out),150); self.assertEqual(get.call_count,2)  # 100+50, not 50-chunks of 7 days
+  params=get.call_args_list[0][1]["params"]
+  self.assertEqual(params["start_date"],"2026-12-28"); self.assertEqual(params["end_date"],"2026-12-30")
+  self.assertNotIn("forecast_days",params)
+ def test_weather_cache_reuse(self):
+  from datetime import datetime,timezone
+  pts=[{"lat":32.0,"lon":-96.0},{"lat":32.0,"lon":-96.0}]
+  kw=dict(start=datetime(2026,12,28,8,tzinfo=timezone.utc),end=datetime(2026,12,30,tzinfo=timezone.utc))
+  with patch("api.services.requests.get",return_value=self._wx_resp(200,1)) as get:
+   services.weather(pts,**kw); services.weather(pts,**kw)
+  self.assertEqual(get.call_count,1)  # deduped + cached
+ def test_weather_429_retry_then_success(self):
+  from datetime import datetime,timezone
+  with patch("api.services.requests.get",side_effect=[self._wx_resp(429),self._wx_resp(200,1)]) as get,        patch("api.services.time.sleep"):
+   out=services.weather([{"lat":32,"lon":-96}],start=datetime(2026,12,28,tzinfo=timezone.utc),
+    end=datetime(2026,12,30,tzinfo=timezone.utc))
+  self.assertEqual(get.call_count,2); self.assertFalse(out[0].get("_unavailable"))
+ def test_weather_429_graceful_unknown_not_crash(self):
+  from datetime import datetime,timezone
+  with patch("api.services.requests.get",return_value=self._wx_resp(429)),        patch("api.services.time.sleep"):
+   out=services.weather([{"lat":32,"lon":-96}],start=datetime(2026,12,28,tzinfo=timezone.utc),
+    end=datetime(2026,12,30,tzinfo=timezone.utc))
+  self.assertTrue(out[0]["_unavailable"])
+  self.assertIsNone(services.at_hour(out[0],datetime(2026,12,28,8,tzinfo=timezone.utc)))
+ def test_geocode_denver_exact_first(self):
+  r=MagicMock(status_code=200,headers={})
+  r.json.return_value={"results":[
+   {"name":"Denver City","admin1":"Texas","country":"United States","latitude":32.96,"longitude":-102.83},
+   {"name":"Denver","admin1":"Colorado","country":"United States","latitude":39.74,"longitude":-104.99}]}
+  with patch("api.services.requests.get",return_value=r):
+   out=services.geocode("Denver")
+  self.assertEqual(out[0]["label"],"Denver, Colorado, United States")
+ def test_geocode_photon_fallback(self):
+  om=MagicMock(status_code=200,headers={}); om.json.return_value={"results":[]}
+  ph=MagicMock(status_code=200,headers={})
+  ph.json.return_value={"features":[{"properties":{"name":"Denver","state":"Colorado","country":"United States"},
+   "geometry":{"coordinates":[-104.99,39.74]}}]}
+  with patch("api.services.requests.get",side_effect=[om,ph]):
+   out=services.geocode("Denver")
+  self.assertEqual(out[0]["label"],"Denver, Colorado, United States")
