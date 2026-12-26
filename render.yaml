@@ -19,8 +19,7 @@ services:
   - type: web
     name: routecast-ahtasham
     runtime: static
-    plan: free
-    rootDir: frontend
+        rootDir: frontend
     buildCommand: npm install && npm run build
     staticPublishPath: dist
     envVars:
