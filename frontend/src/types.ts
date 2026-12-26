@@ -1,0 +1,33 @@
+export type Place = { label: string; lat: number; lon: number };
+export type Layer = "combined" | "wind" | "rain" | "snow";
+export type Cp = {
+  lat: number;
+  lon: number;
+  distance_mi: number;
+  segment_mi: number;
+  eta: string;
+  weather_timestamp: string | null;
+  wind_mph: number | null;
+  gust_mph: number | null;
+  rain_in_hr: number | null;
+  snow_in_hr: number | null;
+  risk: string | null;
+  factor: string | null;
+  risk_layers: Record<Layer, number>;
+};
+export type Route = {
+  id: number;
+  label: string;
+  distance_mi: number;
+  duration_min: number;
+  arrival: string;
+  geometry: [number, number][];
+  checkpoints: Cp[];
+  summary: any;
+  hourly_risk: number[][];
+  hourly_layers: Record<Layer, number[][]>;
+  hourly_values: Record<string, (number | null)[][]>;
+  provider: string;
+  strategy?: string;
+};
+export type View = "eta" | "forecast";
