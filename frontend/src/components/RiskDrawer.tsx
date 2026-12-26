@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 export default function RiskDrawer({
   open,
   onClose,
@@ -21,7 +22,7 @@ export default function RiskDrawer({
             onClick={onClose}
             aria-label="Close risk rules"
           >
-            ✕
+            <X size={18} />
           </button>
         </div>
         <p>

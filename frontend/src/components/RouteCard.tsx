@@ -1,79 +1,68 @@
-import { RISK, ROUTEC } from "../constants";
+import { RISK } from "../constants";
 import type { Route } from "../types";
-
+import { fmtDateTime, fmtDuration } from "../utils";
 export default function RouteCard({
   route: r,
   selected,
   recommended,
   recStatus,
-  spacing,
+  reason,
   onSelect,
 }: {
   route: Route;
   selected: boolean;
   recommended: boolean;
   recStatus: string;
-  spacing: number;
+  reason?: string;
   onSelect: () => void;
 }) {
+  const s = r.summary;
   return (
-    <article className={`card ${selected ? "sel" : ""}`} onClick={onSelect}>
-      <h3>
-        <span style={{ color: ROUTEC[r.id] }}>●</span> Route {r.label}{" "}
-        {recommended && (
-          <span className="badge">
-            {recStatus === "recommended"
-              ? "★ RECOMMENDED"
-              : recStatus === "none_no_travel"
-                ? "⛔ NO SAFE ROUTE"
-                : "⚠ LEAST-RISK (PROVISIONAL)"}
-          </span>
-        )}
-      </h3>
-      <p>
-        {r.distance_mi} mi • {Math.floor(r.duration_min / 60)}h{" "}
-        {String(r.duration_min % 60).padStart(2, "0")}m • Arrive{" "}
-        {new Date(r.arrival).toLocaleString()}
-      </p>
-      {r.strategy && <p className="small">HGV route type: {r.strategy}</p>}
-      <p>
-        No Travel {r.summary.no_travel_mi} mi • Severe {r.summary.severe_mi} mi
-        • High {r.summary.high_mi} mi • Unknown {r.summary.unknown_mi} mi
-        <br />
-        Avg risk {r.summary.avg_risk ?? "—"} • {r.checkpoints.length}{" "}
-        checkpoints every {spacing} mi
-        {r.summary.eligibility && r.summary.eligibility !== "eligible"
-          ? ` • ${r.summary.eligibility === "unknown_weather" ? "weather incomplete" : r.summary.eligibility.replaceAll("_", " ")}`
-          : ""}
-      </p>
-      <div className="bar">
-        {Object.entries(r.summary.miles_by_risk).map(
-          ([k, v]: any) =>
-            v > 0 && (
-              <span
-                key={k}
-                title={`${RISK[k].t} ${v} mi`}
-                style={{ background: RISK[k].c, flex: v }}
-              />
-            ),
-        )}
-        {r.summary.unknown_mi > 0 && (
-          <span
-            title={`Unknown ${r.summary.unknown_mi} mi`}
-            style={{ background: "#64748B", flex: r.summary.unknown_mi }}
-          />
-        )}
-      </div>
-      <p className="small">
-        {[
-          ...Object.entries(r.summary.miles_by_risk).map(
-            ([k, v]: any) => `${RISK[k].t} ${v} mi`,
-          ),
-          ...(r.summary.unknown_mi > 0
-            ? [`Unknown ${r.summary.unknown_mi} mi`]
-            : []),
-        ].join(" • ")}
-      </p>
-    </article>
+    <button
+      type="button"
+      className={`routeRow ${selected ? "sel" : ""}`}
+      onClick={onSelect}
+      aria-pressed={selected}
+    >
+      <span className="routeLetter">{r.label}</span>
+      <span className="routeMain">
+        <span className="routeTop">
+          <strong>{fmtDuration(r.duration_min)}</strong>
+          <span>{r.distance_mi} mi</span>
+          <span>Arr {fmtDateTime(r.arrival)}</span>
+          {recommended && (
+            <span className="recLabel">
+              {recStatus === "recommended"
+                ? "Recommended"
+                : recStatus === "none_no_travel"
+                  ? "No safe route"
+                  : "Least-risk, provisional"}
+            </span>
+          )}
+        </span>
+        <span className="bar" aria-hidden="true">
+          {Object.entries(s.miles_by_risk).map(
+            ([k, v]: any) =>
+              v > 0 && (
+                <span
+                  key={k}
+                  title={`${RISK[k].t} ${v} mi`}
+                  style={{ background: RISK[k].c, flex: v }}
+                />
+              ),
+          )}
+          {s.unknown_mi > 0 && (
+            <span style={{ background: "#8A949E", flex: s.unknown_mi }} />
+          )}
+        </span>
+        <span className="routeMeta">
+          Severe {s.severe_mi} mi · High {s.high_mi} mi
+          {s.no_travel_mi > 0 && <> · No Travel {s.no_travel_mi} mi</>}
+          {s.unknown_mi > 0 && <> · Unknown {s.unknown_mi} mi</>}
+          {r.strategy && <> · {r.strategy}</>}
+        </span>
+        {recommended && reason && <span className="routeReason">{reason}</span>}
+      </span>
+    </button>
   );
 }

@@ -1,5 +1,5 @@
+import { Pause, Play } from "lucide-react";
 import type { View } from "../types";
-
 export default function ForecastControls({
   view,
   setView,
@@ -27,18 +27,19 @@ export default function ForecastControls({
           setPlaying(false);
         }}
       >
-        ETA View
+        ETA
       </button>
       <button
+        className="iconBtn"
         onClick={() => {
           setView("forecast");
           setPlaying(!playing);
         }}
-        aria-label="Play forecast"
+        aria-label={playing ? "Pause forecast" : "Play forecast"}
       >
-        {playing ? "⏸" : "▶"}
+        {playing ? <Pause size={16} /> : <Play size={16} />}
       </button>
-      <span>0h</span>
+      <span className="sliderEnd">0h</span>
       <input
         aria-label="Forecast hour"
         type="range"
@@ -51,17 +52,12 @@ export default function ForecastControls({
           setHour(Number(e.target.value));
         }}
       />
-      <span>48h</span>
-      <strong>
+      <span className="sliderEnd">48h</span>
+      <strong className="sliderTime">
         {view === "eta"
-          ? "Weather at each checkpoint ETA"
-          : `Forecast +${hour}h • ${sliderTime}`}
+          ? "Weather at checkpoint ETA"
+          : `+${hour}h · ${sliderTime}`}
       </strong>
-      <span className="small">
-        {view === "eta"
-          ? "Heatmap + checkpoints show arrival-time weather. Move the slider for the 0–48h forecast."
-          : "Heatmap + checkpoints show this forecast hour. ETA View restores arrival-time weather."}
-      </span>
     </div>
   );
 }

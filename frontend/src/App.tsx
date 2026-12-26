@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Route as RouteIcon, ShieldAlert } from "lucide-react";
 import ForecastControls from "./components/ForecastControls";
 import MapView from "./components/MapView";
 import RiskDrawer from "./components/RiskDrawer";
-import TripPanel from "./components/TripPanel";
+import TripPanel, { type Sheet } from "./components/TripPanel";
 import { API } from "./constants";
 import type { Layer, Place, Route, View } from "./types";
-import { defaultDeparture } from "./utils";
+import { defaultDeparture, fmtFull } from "./utils";
 
 export default function App() {
   const [origin, setOrigin] = useState<Place | null>({
@@ -24,7 +25,6 @@ export default function App() {
   const [routes, setRoutes] = useState<Route[]>([]);
   const [sel, setSel] = useState(0);
   const [rec, setRec] = useState<number | null>(null);
-  const [expl, setExpl] = useState("");
   const [warn, setWarn] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [routeCount, setRouteCount] = useState<number | null>(null);
@@ -38,7 +38,10 @@ export default function App() {
   const [heatMode, setHeatMode] = useState<Layer>("combined");
   const [view, setView] = useState<View>("eta");
   const [drawer, setDrawer] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(() => window.innerWidth > 900);
+  const [sheet, setSheet] = useState<Sheet>("peek");
+  const [formOpen, setFormOpen] = useState(true);
+  const [highlight, setHighlight] = useState<number | null>(null);
+  const [loadingLong, setLoadingLong] = useState(false);
 
   useEffect(() => {
     if (!playing) return;
@@ -63,6 +66,8 @@ export default function App() {
     }
     const token = ++planToken.current;
     setLoading(true);
+    setLoadingLong(false);
+    const wakeTimer = setTimeout(() => setLoadingLong(true), 8000);
     setErr("");
     const body = JSON.stringify({
       origin,
@@ -88,7 +93,6 @@ export default function App() {
         setRoutes(d.routes);
         setRec(d.recommended_route_id);
         setSel(d.recommended_route_id);
-        setExpl(d.explanation);
         setWarn(d.meta?.warnings || []);
         setRouteCount(d.meta?.route_count ?? d.routes.length);
         setRecStatus(d.meta?.recommendation_status || "recommended");
@@ -96,6 +100,9 @@ export default function App() {
         setHour(0);
         setPlaying(false);
         setErr("");
+        setFormOpen(false);
+        setHighlight(null);
+        if (window.innerWidth <= 700) setSheet("half");
         break;
       } catch (e: any) {
         if (token !== planToken.current) return;
@@ -114,6 +121,7 @@ export default function App() {
         );
       }
     }
+    clearTimeout(wakeTimer);
     if (token === planToken.current) setLoading(false);
   }
 
@@ -121,16 +129,18 @@ export default function App() {
   const sliderTime = useMemo(() => {
     const d = new Date(dep);
     d.setHours(d.getHours() + hour);
-    return d.toLocaleString();
+    return fmtFull(d.toISOString());
   }, [dep, hour]);
 
   return (
     <div className="app">
       <header className="top">
-        <strong>ROUTECAST</strong>
-        <span>Weather-Aware Truck Routing</span>
+        <span className="brand">
+          <RouteIcon size={18} /> ROUTECAST
+        </span>
+        <span className="topSub">Truck dispatch · weather-aware routing</span>
         <button className="ghost topBtn" onClick={() => setDrawer(true)}>
-          Risk rules
+          <ShieldAlert size={16} /> Risk rules
         </button>
       </header>
       <main className="planner">
@@ -149,7 +159,6 @@ export default function App() {
           plan={plan}
           err={err}
           warn={warn}
-          expl={expl}
           routes={routes}
           sel={sel}
           setSel={setSel}
@@ -159,8 +168,13 @@ export default function App() {
           selected={selected}
           view={view}
           hour={hour}
-          sheetOpen={sheetOpen}
-          setSheetOpen={setSheetOpen}
+          sheet={sheet}
+          setSheet={setSheet}
+          formOpen={formOpen}
+          setFormOpen={setFormOpen}
+          highlight={highlight}
+          setHighlight={setHighlight}
+          loadingLong={loadingLong}
         />
         <div className="mapCol">
           <MapView
@@ -177,6 +191,8 @@ export default function App() {
             view={view}
             hour={hour}
             dep={dep}
+            highlight={highlight}
+            sheet={sheet}
           />
           <ForecastControls
             view={view}

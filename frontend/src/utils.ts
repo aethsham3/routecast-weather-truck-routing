@@ -115,3 +115,23 @@ export function heatSegments(
   }
   return out;
 }
+
+export function fmtDuration(min: number): string {
+  return `${Math.floor(min / 60)}h ${String(Math.round(min % 60)).padStart(2, "0")}m`;
+}
+export function fmtDateTime(s: string): string {
+  return new Date(s).toLocaleString([], {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+export function fmtFull(s: string): string {
+  return new Date(s).toLocaleString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
